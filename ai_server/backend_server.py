@@ -25,6 +25,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+# Hub kernels (e.g. kernels-community/fla for Qwen3.5) need Triton, which is not
+# available on Windows; fall back to the built-in PyTorch implementation there.
+if sys.platform == "win32":
+    os.environ.setdefault("USE_HUB_KERNELS", "NO")
+
+# The logs use box-drawing/ellipsis characters; Windows pipes default to cp1252,
+# which made every request fail with a 'charmap' encode error.
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
 import torch
 from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
@@ -218,6 +231,28 @@ def clean_response_text(text: str) -> str:
 
 # ─── Model loading ────────────────────────────────────────────────────────────
 
+def _remap_adapter_keys(model, adapter_dir: str) -> None:
+    """The adapter was trained on the multimodal Qwen3.5 class, so its keys use
+    `model.language_model.layers.*`. AutoModelForCausalLM loads the text-only
+    class with `model.layers.*`, so PEFT skips every LoRA weight. Remap and load."""
+    adapter_file = Path(adapter_dir) / "adapter_model.safetensors"
+    if not adapter_file.is_file():
+        return
+    from peft import set_peft_model_state_dict
+    from safetensors.torch import load_file
+
+    state = load_file(str(adapter_file))
+    if not any(".language_model." in k for k in state):
+        return
+    model_keys = model.state_dict().keys()
+    if any(".language_model." in k for k in model_keys):
+        return
+    remapped = {k.replace(".model.language_model.", ".model."): v for k, v in state.items()}
+    result = set_peft_model_state_dict(model, remapped)
+    unexpected = getattr(result, "unexpected_keys", []) or []
+    log(f"LoRA adapter remapped: {len(remapped)} tensors loaded, {len(unexpected)} unexpected")
+
+
 def load_model() -> None:
     global _model, _tokenizer, _resolved_model_path
     if _model is not None and _tokenizer is not None:
@@ -285,6 +320,7 @@ def load_model() -> None:
         base_model = AutoModelForCausalLM.from_pretrained(base_model_name, **model_kwargs)
         log("Applying LoRA adapter…")
         _model = PeftModel.from_pretrained(base_model, _resolved_model_path)
+        _remap_adapter_keys(_model, _resolved_model_path)
         _model.eval()
     except OSError as exc:
         err = str(exc)

@@ -405,22 +405,37 @@ GENERATE RAW JSON SECURE DICTIONARY:`;
         required: ['u', 'p', 'm']
     };
 
-    const res = await fetch(`${finalApiBaseUrl}/sitrep`, {
-        method: 'POST',
-        headers: { 
-            'Content-Type': 'application/json',
-            'x-vercel-protection-bypass': process.env.VERCEL_AUTOMATION_BYPASS_SECRET || '',
-            ...(cookieHeader ? { 'Cookie': cookieHeader } : {}),
-        },
-        body: JSON.stringify({
-            instruction,
-            battlefield_data,
-            max_new_tokens: 6144,    // Full 44x28 grid = ~2600 tokens alone; 6144 gives safe headroom
-            use_cache: true,
-            do_sample: false,       // Greedy decoding
-            response_schema,
-        })
-    });
+    // Slow local GPUs cannot emit 6144 tokens in time; both knobs are env-tunable,
+    // and a timeout or offline AI server falls back to the procedural mapper.
+    const maxNewTokens = Number(process.env.SCENARIO_MAX_NEW_TOKENS) || 6144; // Full 44x28 grid = ~2600 tokens alone
+    const timeoutMs = Number(process.env.SCENARIO_AI_TIMEOUT_MS) || 280_000;
+    if (process.env.SCENARIO_LOCAL_AI === 'false') {
+        return fallbackFromText('');
+    }
+
+    let res: Response;
+    try {
+        res = await fetch(`${finalApiBaseUrl}/sitrep`, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-vercel-protection-bypass': process.env.VERCEL_AUTOMATION_BYPASS_SECRET || '',
+                ...(cookieHeader ? { 'Cookie': cookieHeader } : {}),
+            },
+            body: JSON.stringify({
+                instruction,
+                battlefield_data,
+                max_new_tokens: maxNewTokens,
+                use_cache: true,
+                do_sample: false,       // Greedy decoding
+                response_schema,
+            }),
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+    } catch (err) {
+        console.warn('AI server unreachable or timed out for scenario generation. Using fallback mapper.', err);
+        return fallbackFromText('');
+    }
 
     if (!res.ok) {
         const errText = await res.text();

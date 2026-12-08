@@ -6,7 +6,6 @@ const path = require('path');
 const root = process.cwd();
 const isWin = process.platform === 'win32';
 
-const npmCmd = isWin ? 'npm.cmd' : 'npm';
 const pythonVenvPath = isWin
   ? path.join(root, '.venv', 'Scripts', 'python.exe')
   : path.join(root, '.venv', 'bin', 'python');
@@ -81,8 +80,10 @@ process.on('SIGTERM', () => shutdown(0));
 
 startProcess({
   label: 'NEXT',
-  cmd: npmCmd,
-  args: ['run', 'dev:next'],
+  // Run Next's CLI with this Node binary: spawning npm.cmd without a shell
+  // throws EINVAL on Windows with Node >= 20.12 / 18.20.
+  cmd: process.execPath,
+  args: [require.resolve('next/dist/bin/next'), 'dev', '--turbopack', '-H', '0.0.0.0', '-p', '3000'],
   cwd: root,
   shell: false,
 });
@@ -108,12 +109,12 @@ startProcess({
     LM_STUDIO_IP: process.env.LM_STUDIO_IP || 'localhost',
     LM_STUDIO_PORT: process.env.LM_STUDIO_PORT || '1234',
     LM_STUDIO_API_KEY: process.env.LM_STUDIO_API_KEY || '',
-    MODEL_PATH: path.join('wargaming_llm', 'wargame_final_outputs', 'checkpoint-125'),
-    LOAD_IN_4BIT: 'true',
-    USE_8BIT: 'false',
-    CPU_OFFLOAD: 'true',
-    MAX_GPU_MEMORY_GB: '24',
-    COMPUTE_DTYPE: 'float16',
+    MODEL_PATH: process.env.MODEL_PATH || path.join('wargaming_llm', 'wargame_final_outputs', 'checkpoint-125'),
+    LOAD_IN_4BIT: process.env.LOAD_IN_4BIT || 'true',
+    USE_8BIT: process.env.USE_8BIT || 'false',
+    CPU_OFFLOAD: process.env.CPU_OFFLOAD || 'true',
+    MAX_GPU_MEMORY_GB: process.env.MAX_GPU_MEMORY_GB || '24',
+    COMPUTE_DTYPE: process.env.COMPUTE_DTYPE || 'float16',
     USE_CACHE: 'true',
     EMPTY_CUDA_CACHE_AFTER_REQUEST: 'true',
     HF_HUB_DISABLE_SYMLINKS: '1',
